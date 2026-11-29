@@ -931,6 +931,72 @@ public class D3D12RuntimePrimitiveTests {
     }
 
     /// <summary>
+    ///     Verifies the resource manager writes only the vertices, colors and triangles that a partial update names, and that a
+    ///     bounds change does not rewrite the streams.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Warp")]
+    public void WarpManagerWritesOnlyNamedVerticesColorsAndTriangles() {
+        using var device = SilkD3D12DeviceFactory.CreateDefault(SilkFeatureLevel.Level110, SilkDriverType.Warp);
+        using var heap = device.CreateDescriptorHeap(DescriptorHeapType.CbvSrvUav, 1, true);
+        using var manager = new SilkD3D12ResourceManager(device, heap);
+        var geometry = new MeshGeometry3D {
+            Positions = new Vector3Collection([Vector3.Zero, Vector3.UnitX, Vector3.UnitY]),
+            Indices = new IntCollection([0, 1, 2, 2, 1, 0]),
+            Colors = new Color4Collection([new Vector4(0f, 0f, 0f, 1f), new Vector4(0f, 0f, 0f, 1f), new Vector4(0f, 0f, 0f, 1f)])
+        };
+        using var mesh = new DefaultMeshGeometryBufferModel { Geometry = geometry };
+        var buffers = manager.GetOrCreate(mesh);
+
+        // Vertex 2 and color 2 change without a notification, so only the named ones may reach the buffers.
+        geometry.Positions![1] = new Vector3(5f, 0f, 0f);
+        geometry.Positions[2] = new Vector3(0f, 7f, 0f);
+        geometry.Colors![0] = new Vector4(1f, 0f, 0f, 1f);
+        geometry.Colors[2] = new Vector4(0f, 0f, 1f, 1f);
+        geometry.UpdateVertices([1]);
+        geometry.UpdateColors([0]);
+        (geometry.Indices![0], geometry.Indices[1], geometry.Indices[2]) = (1, 2, 0);
+        geometry.Indices[3] = 0;
+        geometry.UpdateTriangles([0]);
+        var updated = manager.GetOrCreate(mesh);
+        var vertices = MemoryMarshal.Cast<byte, DefaultVertex>(ReadBack(device, updated.VertexStream(0))).ToArray();
+        var colors = MemoryMarshal.Cast<byte, Vector4>(ReadBack(device, updated.VertexStream(2))).ToArray();
+        var indices = MemoryMarshal.Cast<byte, int>(ReadBack(device, updated.IndexBuffer)).ToArray();
+
+        geometry.Positions[2] = new Vector3(0f, 9f, 0f);
+        geometry.UpdateBounds();
+        var afterBounds = MemoryMarshal.Cast<byte, DefaultVertex>(ReadBack(device, manager.GetOrCreate(mesh).VertexStream(0)))
+                                       .ToArray();
+
+        Assert.Same(buffers, updated);
+        Assert.Equal(new Vector4(5f, 0f, 0f, 1f), vertices[1].Position);
+        Assert.Equal(new Vector4(0f, 1f, 0f, 1f), vertices[2].Position);
+        Assert.Equal(new Vector4(1f, 0f, 0f, 1f), colors[0]);
+        Assert.Equal(new Vector4(0f, 0f, 0f, 1f), colors[2]);
+        Assert.Equal(new[] { 1, 2, 0, 2, 1, 0 }, indices);
+        Assert.Equal(new Vector4(0f, 1f, 0f, 1f), afterBounds[2].Position);
+    }
+
+    /// <summary>
+    ///     Copies a whole buffer into a readback buffer and returns its bytes.
+    /// </summary>
+    /// <param name="device">The device owning the buffer.</param>
+    /// <param name="source">The buffer to read.</param>
+    /// <returns>The bytes of the buffer.</returns>
+    private static byte[] ReadBack(SilkD3D12Device device, SilkD3D12Resource source) {
+        using var queue = device.CreateCommandQueue();
+        using var context = device.CreateCommandContext();
+        using var fence = device.CreateFence();
+        using var readback = device.CreateBuffer(source.SizeInBytes, HeapType.Readback);
+        context.Reset();
+        context.CopyBuffer(readback, 0, source, 0, source.SizeInBytes);
+        context.Close();
+        queue.Execute(context);
+        fence.Wait(queue.Signal(fence), TimeSpan.FromSeconds(5));
+        return readback.Read(checked((int) source.SizeInBytes));
+    }
+
+    /// <summary>
     ///     Verifies element-model streams update in place and replace only after successful growth allocation.
     /// </summary>
     [Fact]

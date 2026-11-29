@@ -1,5 +1,13 @@
 # Knowledge Bundle Update Log
 
+## 2026-11-29 — Partial mesh buffer updates
+
+* Add `UpdateVertices`, `UpdateColors` and `UpdateTriangles` overloads with element indices and
+  `GeometryElementsChangedEventArgs`; the D3D12 resource manager writes only the named elements.
+* Bounds and octree changes no longer rewrite mesh buffers.
+* Align the ValidSphere test reference of SilkCore.Tests and CrossSectionDemo with 1.0.0 so the solution restores.
+* See [Partial mesh buffer updates](/projects/silkcore.md#partial-mesh-buffer-updates).
+
 ## 2026-11-06 — Align consumer dependency versions
 
 * Align ValidSphere 1.0.0, SourceLink.GitHub 10.0.403 and System.CodeDom 10.0.14 with the consuming solution.

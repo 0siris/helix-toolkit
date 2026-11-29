@@ -122,9 +122,9 @@ internal sealed class SilkD3D12ResourceManager : IDisposable {
             if (entry.MeshBuffers is null) {
                 entry.MeshBuffers = SilkD3D12DefaultMeshBuffers.Create(device, source);
                 entry.ConsumeDirty();
-            } else if (entry.ConsumeDirty())
+            } else if (entry.ConsumeMeshChanges() is { } changes)
                 try {
-                    entry.MeshBuffers.Update(source);
+                    entry.MeshBuffers.Update(source, changes);
                 } catch (InvalidOperationException) {
                     entry.MeshBuffers = entry.MeshBuffers.Recreate(device, source);
                 }
@@ -492,6 +492,51 @@ internal sealed class SilkD3D12ResourceManager : IDisposable {
         private volatile bool isDirty = true;
 
         /// <summary>
+        ///     Guards the recorded mesh changes, which property changes add while the renderer consumes them.
+        /// </summary>
+        private readonly object changeLock = new();
+
+        /// <summary>
+        ///     Whether the geometry, its topology or a channel without a partial update changed.
+        /// </summary>
+        private bool changedEverything = true;
+
+        /// <summary>
+        ///     Whether the whole vertex stream changed.
+        /// </summary>
+        private bool changedAllVertices;
+
+        /// <summary>
+        ///     The vertices named by partial vertex updates, or <see langword="null" /> without one.
+        /// </summary>
+        private HashSet<int>? changedVertices;
+
+        /// <summary>
+        ///     Whether the texture coordinates changed.
+        /// </summary>
+        private bool changedTextureCoordinates;
+
+        /// <summary>
+        ///     Whether the whole color stream changed.
+        /// </summary>
+        private bool changedAllColors;
+
+        /// <summary>
+        ///     The vertices named by partial color updates, or <see langword="null" /> without one.
+        /// </summary>
+        private HashSet<int>? changedColors;
+
+        /// <summary>
+        ///     Whether the indices changed.
+        /// </summary>
+        private bool changedIndices;
+
+        /// <summary>
+        ///     The triangles named by partial triangle updates, or <see langword="null" /> without one.
+        /// </summary>
+        private HashSet<int>? changedTriangles;
+
+        /// <summary>
         ///     Initializes one geometry entry.
         /// </summary>
         /// <param name="geometry">The initial managed geometry.</param>
@@ -521,21 +566,51 @@ internal sealed class SilkD3D12ResourceManager : IDisposable {
                 geometry?.PropertyChanged -= OnGeometryChanged;
                 geometry = source.Geometry;
                 geometry?.PropertyChanged += OnGeometryChanged;
-                isDirty = true;
+                MarkEverything();
             }
             if (topology == source.Topology) return;
             topology = source.Topology;
-            isDirty = true;
+            MarkEverything();
         }
 
         /// <summary>
-        ///     Returns and clears the dirty flag.
+        ///     Returns and clears the dirty flag and the recorded mesh changes.
         /// </summary>
         /// <returns>Whether the native allocation needs an update.</returns>
-        internal bool ConsumeDirty() {
-            if (!isDirty) return false;
-            isDirty = false;
-            return true;
+        internal bool ConsumeDirty() => ConsumeMeshChanges() is not null;
+
+        /// <summary>
+        ///     Returns and clears the changes since the last update of a default mesh allocation.
+        /// </summary>
+        /// <returns>The changes, or <see langword="null" /> when the allocation is current.</returns>
+        internal SilkD3D12MeshChanges? ConsumeMeshChanges() {
+            lock (changeLock) {
+                if (!isDirty) return null;
+
+                var changes = new SilkD3D12MeshChanges(changedEverything, changedAllVertices,
+                    changedAllVertices ? null : changedVertices, changedTextureCoordinates, changedAllColors,
+                    changedAllColors ? null : changedColors, changedIndices, changedIndices ? null : changedTriangles);
+                isDirty = false;
+                changedEverything = false;
+                changedAllVertices = false;
+                changedVertices = null;
+                changedTextureCoordinates = false;
+                changedAllColors = false;
+                changedColors = null;
+                changedIndices = false;
+                changedTriangles = null;
+                return changes;
+            }
+        }
+
+        /// <summary>
+        ///     Records a change that needs a complete update.
+        /// </summary>
+        private void MarkEverything() {
+            lock (changeLock) {
+                changedEverything = true;
+                isDirty = true;
+            }
         }
 
         /// <summary>
@@ -549,11 +624,46 @@ internal sealed class SilkD3D12ResourceManager : IDisposable {
         }
 
         /// <summary>
-        ///     Marks the native resource dirty after a managed geometry change.
+        ///     Records which stream a managed geometry change touches. Bounds and the octree do not reach the native
+        ///     buffers; a partial vertex, color or triangle update names its elements; any other change updates
+        ///     everything.
         /// </summary>
         /// <param name="sender">The changed geometry.</param>
         /// <param name="eventArgs">The property-change information.</param>
-        private void OnGeometryChanged(object? sender, PropertyChangedEventArgs eventArgs) => isDirty = true;
+        private void OnGeometryChanged(object? sender, PropertyChangedEventArgs eventArgs) {
+            lock (changeLock) {
+                switch (eventArgs.PropertyName) {
+                    case nameof(Geometry3D.Bound) or nameof(Geometry3D.BoundingSphere) or nameof(Geometry3D.Octree):
+                        return;
+                    case Geometry3D.VertexBuffer when eventArgs is GeometryElementsChangedEventArgs partial:
+                        (changedVertices ??= []).UnionWith(partial.Elements);
+                        break;
+                    case Geometry3D.VertexBuffer:
+                        changedAllVertices = true;
+                        break;
+                    case nameof(Geometry3D.Colors) when eventArgs is GeometryElementsChangedEventArgs partial:
+                        (changedColors ??= []).UnionWith(partial.Elements);
+                        break;
+                    case nameof(Geometry3D.Colors):
+                        changedAllColors = true;
+                        break;
+                    case nameof(MeshGeometry3D.TextureCoordinates):
+                        changedTextureCoordinates = true;
+                        break;
+                    case Geometry3D.TriangleBuffer when eventArgs is GeometryElementsChangedEventArgs partial:
+                        (changedTriangles ??= []).UnionWith(partial.Elements);
+                        break;
+                    case nameof(Geometry3D.Indices) or Geometry3D.TriangleBuffer:
+                        changedIndices = true;
+                        break;
+                    default:
+                        changedEverything = true;
+                        break;
+                }
+
+                isDirty = true;
+            }
+        }
     }
 
     /// <summary>

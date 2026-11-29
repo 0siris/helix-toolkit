@@ -49,6 +49,13 @@ internal sealed class SilkD3D12DefaultMeshBuffers : IDisposable {
     internal uint IndexCount { get; private set; }
 
     /// <summary>
+    ///     Gets one vertex stream: 0 for positions and normals, 1 for texture coordinates, 2 for colors.
+    /// </summary>
+    /// <param name="index">The stream index.</param>
+    /// <returns>The upload-heap buffer of the stream.</returns>
+    internal SilkD3D12Resource VertexStream(int index) => vertexBuffers[index];
+
+    /// <summary>
     ///     Gets the number of vertices in the default mesh streams.
     /// </summary>
     internal uint VertexCount => checked((uint) (vertexBuffers[0].SizeInBytes / DefaultVertex.SizeInBytes));
@@ -157,6 +164,160 @@ internal sealed class SilkD3D12DefaultMeshBuffers : IDisposable {
         IndexBuffer.Write(MemoryMarshal.AsBytes(indices.AsSpan()));
         IndexCount = checked((uint) indices.Length);
         Topology = topology;
+    }
+
+    /// <summary>
+    ///     Rewrites only the streams, vertices and triangles that changed. Without a partial change, after a change of
+    ///     the vertex or index count, for extended or derived buffer models, or with an index outside the mesh, it
+    ///     updates everything.
+    /// </summary>
+    /// <param name="source">The existing default mesh buffer model.</param>
+    /// <param name="changes">The changes since the last update of this allocation.</param>
+    /// <exception cref="InvalidOperationException">The updated mesh exceeds an existing buffer capacity.</exception>
+    internal void Update(DefaultMeshGeometryBufferModel source, SilkD3D12MeshChanges changes) {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if (changes.Everything || !TryUpdatePartially(source, changes)) Update(source);
+    }
+
+    /// <summary>
+    ///     Writes the changed vertices, colors, texture coordinates and indices of an unchanged vertex count.
+    /// </summary>
+    /// <param name="source">The existing default mesh buffer model.</param>
+    /// <param name="changes">The partial changes.</param>
+    /// <returns>Whether the partial update applied; otherwise nothing was written.</returns>
+    private bool TryUpdatePartially(DefaultMeshGeometryBufferModel source, SilkD3D12MeshChanges changes) {
+        // An extended stream follows its geometry as a whole, so geometry with one takes the complete update.
+        if (source.GetType() != typeof(DefaultMeshGeometryBufferModel) && source is not DynamicMeshGeometryBufferModel
+            || vertexBuffers.Length != 3
+            || source.Geometry is not MeshGeometry3D { Positions: { Count: > 0 } positions } geometry
+            || (source.EffectsManager as ID3D12MeshShaderProvider)?.GetVertexData(geometry) is { Length: > 0 }
+            || (ulong) positions.Count * DefaultVertex.SizeInBytes != vertexBuffers[0].SizeInBytes
+            || !IsValidSubset(changes.Vertices, positions.Count) || !IsValidSubset(changes.Colors, positions.Count))
+            return false;
+
+        // Partial triangles keep the number of indices, and every named triangle must refer to vertices of the mesh.
+        var partialTriangles = !changes.Indices && changes.Triangles is { Count: > 0 } ? changes.Triangles : null;
+        if (partialTriangles is not null
+            && (geometry.Indices is not { } currentIndices || currentIndices.Count != IndexCount
+                || (ulong) currentIndices.Count * sizeof(int) != IndexBuffer.SizeInBytes
+                || !AreValidTriangles(partialTriangles, currentIndices, positions.Count)))
+            return false;
+
+        var count = positions.Count;
+        ValidateCount(geometry.Normals?.Count, count, nameof(geometry.Normals));
+        ValidateCount(geometry.Tangents?.Count, count, nameof(geometry.Tangents));
+        ValidateCount(geometry.BiTangents?.Count, count, nameof(geometry.BiTangents));
+        ValidateCount(geometry.TextureCoordinates?.Count, count, nameof(geometry.TextureCoordinates));
+        ValidateCount(geometry.Colors?.Count, count, nameof(geometry.Colors));
+        if (changes.Indices) {
+            if (geometry.Indices is not { Count: > 0 } indices)
+                throw new InvalidOperationException("Default mesh geometry requires indices.");
+            for (var index = 0; index < indices.Count; index++)
+                if ((uint) indices[index] >= (uint) count)
+                    throw new ArgumentException($"Index {index} refers to a vertex outside the mesh.", nameof(source));
+            var indexArray = indices.ToArray();
+            ValidateCapacity(IndexBuffer, indexArray, "index");
+            IndexBuffer.Write(MemoryMarshal.AsBytes(indexArray.AsSpan()));
+            IndexCount = checked((uint) indexArray.Length);
+        } else if (partialTriangles is not null) {
+            var indices = geometry.Indices!;
+            WriteElements(IndexBuffer, partialTriangles,
+                triangle => new SilkD3D12IndexTriple(indices[3 * triangle], indices[3 * triangle + 1], indices[3 * triangle + 2]));
+        }
+
+        if (changes.AllVertices) {
+            var defaults = source.CreateNativeVertexArray(geometry);
+            vertexBuffers[0].Write(MemoryMarshal.AsBytes(defaults.AsSpan(0, count)));
+        } else if (changes.Vertices is { Count: > 0 } vertices) {
+            WriteElements(vertexBuffers[0], vertices, vertex => new DefaultVertex {
+                Position = new Vector4(positions[vertex], 1f),
+                Normal = geometry.Normals is { Count: > 0 } normals ? normals[vertex] : default,
+                Tangent = geometry.Tangents is { Count: > 0 } tangents ? tangents[vertex] : default,
+                BiTangent = geometry.BiTangents is { Count: > 0 } bitangents ? bitangents[vertex] : default
+            });
+        }
+
+        if (changes.TextureCoordinates) {
+            Vector2[] textureCoordinates = geometry.TextureCoordinates is { Count: > 0 } coordinates
+                ? [.. coordinates]
+                : new Vector2[count];
+            vertexBuffers[1].Write(MemoryMarshal.AsBytes(textureCoordinates.AsSpan()));
+        }
+
+        if (changes.AllColors) {
+            Color4[] colors = geometry.Colors is { Count: > 0 } values ? [.. values] : new Color4[count];
+            vertexBuffers[2].Write(MemoryMarshal.AsBytes(colors.AsSpan()));
+        } else if (changes.Colors is { Count: > 0 } colored) {
+            var colors = geometry.Colors;
+            WriteElements(vertexBuffers[2], colored, vertex => colors is { Count: > 0 } ? colors[vertex] : default);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Whether every index of an optional vertex subset lies inside the mesh.
+    /// </summary>
+    /// <param name="vertices">The subset, or <see langword="null" /> without one.</param>
+    /// <param name="count">The number of vertices.</param>
+    /// <returns>Whether the subset can be written.</returns>
+    private static bool IsValidSubset(IReadOnlyCollection<int>? vertices, int count) {
+        if (vertices is null) return true;
+
+        foreach (var vertex in vertices)
+            if ((uint) vertex >= (uint) count) return false;
+        return true;
+    }
+
+    /// <summary>
+    ///     Whether every named triangle lies inside the index stream and refers to vertices of the mesh.
+    /// </summary>
+    /// <param name="triangles">The named triangles.</param>
+    /// <param name="indices">The index stream, three entries per triangle.</param>
+    /// <param name="vertexCount">The number of vertices.</param>
+    /// <returns>Whether the triangles can be written.</returns>
+    private static bool AreValidTriangles(IReadOnlyCollection<int> triangles, IntCollection indices, int vertexCount) {
+        foreach (var triangle in triangles) {
+            if (triangle < 0 || 3L * triangle + 2 >= indices.Count) return false;
+
+            for (var corner = 0; corner < 3; corner++)
+                if ((uint) indices[3 * triangle + corner] >= (uint) vertexCount) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Writes the values of the given elements, one write per run of consecutive indices.
+    /// </summary>
+    /// <typeparam name="T">The unmanaged element type of the buffer.</typeparam>
+    /// <param name="buffer">The upload-heap buffer.</param>
+    /// <param name="elements">Indices of the elements to write, unsorted and possibly repeated.</param>
+    /// <param name="valueOf">The current value of an element.</param>
+    private static void WriteElements<T>(SilkD3D12Resource buffer, IReadOnlyCollection<int> elements, Func<int, T> valueOf)
+        where T : unmanaged {
+        var sorted = elements.ToArray();
+        Array.Sort(sorted);
+        var run = System.Buffers.ArrayPool<T>.Shared.Rent(sorted.Length);
+        try {
+            var start = 0;
+            while (start < sorted.Length) {
+                var first = sorted[start];
+                var length = 0;
+                var next = start;
+                // Repeated indices write their element once.
+                while (next < sorted.Length && sorted[next] <= first + length) {
+                    if (sorted[next] == first + length) run[length++] = valueOf(sorted[next]);
+                    next++;
+                }
+
+                var stride = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+                buffer.Write(MemoryMarshal.AsBytes(run.AsSpan(0, length)), (ulong) first * (ulong) stride);
+                start = next;
+            }
+        } finally {
+            System.Buffers.ArrayPool<T>.Shared.Return(run);
+        }
     }
 
     /// <summary>
@@ -897,3 +1058,33 @@ internal sealed class SilkD3D12ElementsBuffer<T> : IDisposable where T : unmanag
         return [.. elements];
     }
 }
+
+/// <summary>
+///     The parts of a default mesh allocation that changed since its last update.
+/// </summary>
+/// <param name="Everything">Whether the geometry, its vertex count, its topology or an untracked channel changed.</param>
+/// <param name="AllVertices">Whether the whole vertex stream changed.</param>
+/// <param name="Vertices">The changed vertices of the vertex stream, or <see langword="null" /> without a subset.</param>
+/// <param name="TextureCoordinates">Whether the texture coordinates changed.</param>
+/// <param name="AllColors">Whether the whole color stream changed.</param>
+/// <param name="Colors">The vertices whose colors changed, or <see langword="null" /> without a subset.</param>
+/// <param name="Indices">Whether the whole index stream changed.</param>
+/// <param name="Triangles">The triangles whose indices changed, or <see langword="null" /> without a subset.</param>
+internal sealed record SilkD3D12MeshChanges(
+    bool Everything,
+    bool AllVertices,
+    IReadOnlyCollection<int>? Vertices,
+    bool TextureCoordinates,
+    bool AllColors,
+    IReadOnlyCollection<int>? Colors,
+    bool Indices,
+    IReadOnlyCollection<int>? Triangles = null);
+
+/// <summary>
+///     The three indices of one triangle in the index stream.
+/// </summary>
+/// <param name="A">The first corner.</param>
+/// <param name="B">The second corner.</param>
+/// <param name="C">The third corner.</param>
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct SilkD3D12IndexTriple(int A, int B, int C);

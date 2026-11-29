@@ -301,3 +301,15 @@ hunks. A broad scoped host compiles 47 existing/new sources, excluding two unrel
 namespace compile errors. Its final 604 cases contain 601 passes and three pre-existing failures in
 postprocess determinism and shared resource lifetime checks. This is not a green full-suite claim.
 The existing maintenance candidate contract is retained; IsRenderable is not an additional collection gate.
+
+## Partial mesh buffer updates
+
+`Geometry3D.UpdateVertices(ReadOnlySpan<int>)`, `UpdateColors(ReadOnlySpan<int>)` and
+`UpdateTriangles(ReadOnlySpan<int>)` raise `GeometryElementsChangedEventArgs`, a `PropertyChangedEventArgs` with the
+changed vertex or triangle indices. Listeners that do not know the type see the existing `VertexBuffer`, `Colors` or
+`TriangleBuffer` change. The D3D12 resource manager records per mesh which streams changed and which elements they
+name; `Bound`, `BoundingSphere` and `Octree` changes no longer rewrite the buffers. A default mesh buffer model
+without an extended stream then writes only the named vertices, colors and index triples into the existing
+upload-heap streams, one write per run of consecutive indices. A changed vertex or index count, an index outside the
+mesh, an extended stream or any other change keeps the complete update. Measured in MeshDesktop on a scan with
+379 062 triangles, the record time per frame of a brush stroke fell from 9 to 15 ms to 2 to 9 ms in Release.

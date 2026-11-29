@@ -207,6 +207,19 @@ public abstract class Geometry3D : ObservableObject, IGUID {
     }
 
     /// <summary>
+    ///     Call to update the vertex buffer after the values of some vertices changed in place, for example a few
+    ///     hundred vertices of a large mesh. Renderers that support it rewrite only these vertices; others update the
+    ///     whole vertex buffer as after <see cref="UpdateVertices()" />.
+    ///     <para>
+    ///         Note: Like <see cref="UpdateVertices()" />, this will not cause a bounding box update.
+    ///     </para>
+    /// </summary>
+    /// <param name="vertices">Indices of the changed vertices.</param>
+    public void UpdateVertices(ReadOnlySpan<int> vertices) {
+        RaisePropertyChanged(new GeometryElementsChangedEventArgs(VertexBuffer, vertices.ToArray()));
+    }
+
+    /// <summary>
     ///     Call to manually update triangle buffer.
     ///     <para>
     ///         This is useful if user want to reuse existing <see cref="Indices" /> object and update index value inside the
@@ -215,6 +228,16 @@ public abstract class Geometry3D : ObservableObject, IGUID {
     /// </summary>
     public void UpdateTriangles() {
         RaisePropertyChanged(TriangleBufferPropChanged);
+    }
+
+    /// <summary>
+    ///     Call to update the triangle buffer after the indices of some triangles changed in place; the number of
+    ///     indices stays the same. Renderers that support it rewrite only these triangles; others update the whole
+    ///     triangle buffer as after <see cref="UpdateTriangles()" />.
+    /// </summary>
+    /// <param name="triangles">Indices of the changed triangles, each covering three consecutive entries of <see cref="Indices" />.</param>
+    public void UpdateTriangles(ReadOnlySpan<int> triangles) {
+        RaisePropertyChanged(new GeometryElementsChangedEventArgs(TriangleBuffer, triangles.ToArray()));
     }
 
     /// <summary>
@@ -227,6 +250,16 @@ public abstract class Geometry3D : ObservableObject, IGUID {
     /// </summary>
     public void UpdateColors() {
         RaisePropertyChanged(ColorsPropChanged);
+    }
+
+    /// <summary>
+    ///     Call to update the vertex color buffer after the colors of some vertices changed in place. Renderers that
+    ///     support it rewrite only these colors; others update the whole color buffer as after
+    ///     <see cref="UpdateColors()" />.
+    /// </summary>
+    /// <param name="vertices">Indices of the vertices whose colors changed.</param>
+    public void UpdateColors(ReadOnlySpan<int> vertices) {
+        RaisePropertyChanged(new GeometryElementsChangedEventArgs(nameof(Colors), vertices.ToArray()));
     }
 
     /// <summary>

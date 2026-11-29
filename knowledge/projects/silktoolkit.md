@@ -7,7 +7,7 @@ tags: [project, wpf, windows, silknet]
 timestamp: 2026-07-08T00:00:00+02:00
 generated: { by: "agent:gpt-6.1-sol", at: 2026-10-20T07:15:06Z }
 status: stable
-verified: 2026-11-03
+verified: 2026-11-29
 sources:
   - resource: ../../Source/SilkToolkit/Controls/Viewport3DX.PresentationSelection.cs
   - resource: ../../Source/SilkToolkit/Controls/D3D12WpfPresentation.cs
@@ -41,8 +41,33 @@ blocked until exact publication acknowledgement. Direct image/canvas detach or d
 write lease. Presentation retirement/disposal polls live D3D11 work before releasing that lease and
 detaching; timeout or an unconfirmed query failure retains it. Only actual completion or confirmed
 D3D11 removal permits ending a pending write. D3D12 removal alone does not retire live D3D11 work.
-Existing explicit D3D12 drains remain; there is no D3D11 wait/spin added to dispatcher publication or
-disposal. Native output ownership ends only after successful image detach and drained/removed copy work.
+Existing explicit D3D12 drains remain; disposal has no D3D11 wait/spin, and publication waits at most the
+bounded same-tick budget below. Native output ownership ends only after successful image detach and
+drained/removed copy work.
+
+## Same-tick copy completion
+
+Measured 2026-11-29 in the Helix desktop (Release, 60 Hz, 2,576 × 1,408 viewport, GeForce GTX 1070) with the
+flight recorder and WPF tick timestamps: a brush or camera frame needed two composition opportunities after
+its recording, not three. Recording and submission at tick N; at N+1 the fence was complete (GPU frame
+11–12 ms), the write lease was taken and the copy submitted, but the single nonwaiting poll failed; only at
+N+2 did the poll see the copy, dirty, unlock and record the next frame. One image every two ticks (median
+33–35 ms), three ticks after a WPF lock miss or a publication from the timer (p95 about 50 ms). The copy
+itself completes 0.16 ms (median, max 1.6 ms) after Flush.
+
+`ServiceTransportCore` now polls a just submitted copy for at most `CopyWaitBudget` (2 ms) with a
+`SpinWait` that never sleeps (`copy.wait.begin`, `copy.ready` or `copy.wait.expired`). On completion dirty,
+unlock, exact acknowledgement and the next scene recording follow in the same dispatcher callback, so WPF
+commits the image at this tick. An expired budget keeps lease, source and serial and continues through the
+existing timer/composition polls. Lock, fence, query and acknowledgement order, the stable output, ready and
+bound slots, software fallback, retirement and disposal are unchanged; no surface is added.
+
+The AppContext switch `SilkToolkit.Wpf.DisableSameTickPublication` (runtimeconfig `configProperties`)
+restores one poll per opportunity for owners created afterwards. `D3D12StableOutputTests` cover same-call
+publication of consecutive serials, the switch, an expired wait, lock backpressure with coalesced demand,
+and recreation/disposal with a pending copy in both modes. Remaining gaps are WPF lock misses (the render
+thread has not yet presented the previous image) and WPF ticks that skip vertical blanks; no client-side
+pipelining can publish without the lock.
 
 The existing bounded recorder keeps schema 1. `publish.begin` now precedes acquisition of the write
 lease, hence also precedes a new copy; its latency includes write acquisition and copy transport. Lock

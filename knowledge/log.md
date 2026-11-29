@@ -1,5 +1,11 @@
 # Knowledge Bundle Update Log
 
+## 2026-11-29 — Same-tick copy completion
+
+* Await a just submitted D3D11 copy for at most 2 ms so that dirty, unlock and the next scene follow in the same
+  dispatcher callback; AppContext switch `SilkToolkit.Wpf.DisableSameTickPublication` restores one poll per tick.
+* See [Same-tick copy completion](/projects/silktoolkit.md#same-tick-copy-completion).
+
 ## 2026-11-29 — Partial mesh buffer updates
 
 * Add `UpdateVertices`, `UpdateColors` and `UpdateTriangles` overloads with element indices and

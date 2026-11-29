@@ -143,6 +143,7 @@ public sealed class D3D12StableOutputTests {
         var first = driver.Image.BoundSurface;
         driver.Native.Complete = false;
         driver.Accept(2, 22);
+        var callsBefore = driver.Native.Calls.Count;
         idle = driver.Service(false);
         Assert.False(idle);
         Assert.True(driver.Image.IsWriteLocked);
@@ -152,7 +153,8 @@ public sealed class D3D12StableOutputTests {
         Assert.False(driver.Image.TryDetach());
         Assert.Equal(1, driver.Unlocks);
         Assert.False(driver.Native.CopiedWithoutLock);
-        var submissionCalls = driver.Native.Calls.TakeLast(4).ToArray();
+        // The same-tick wait may poll several times before its budget expires.
+        var submissionCalls = driver.Native.Calls.Skip(callsBefore).Take(4).ToArray();
         Assert.Equal("copy,end,flush,poll", string.Join(',', submissionCalls));
         var overlapping = Assert.Throws<InvalidOperationException>(() => driver.Native.Bridge.BeginCopy(3, driver.Image));
         Assert.NotNull(overlapping);
@@ -264,9 +266,13 @@ public sealed class D3D12StableOutputTests {
     });
 
     /// <summary>Final disposal retains pending native ownership and its write lease until a nonwaiting retry.</summary>
-    [Fact]
-    public Task DisposalRetainsLeaseUntilCopyCompletesTest() => StaThread.RunAsync(() => {
+    /// <param name="sameTick">Whether the owner awaits the copy briefly, as by default, or polls once.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DisposalRetainsLeaseUntilCopyCompletesTest(bool sameTick) => StaThread.RunAsync(() => {
         using var driver = new TransportDriver();
+        driver.Owner.SameTickPublication = sameTick;
         driver.Accept(1, 11);
         _ = driver.Service(false);
         var completed = driver.Owner.TryFinishDisposalPreparation();
@@ -316,12 +322,16 @@ public sealed class D3D12StableOutputTests {
 
     /// <summary>Retirement waits for copy completion, detaches, and releases the old generation in order.</summary>
     /// <param name="reason">The existing owner trigger; actual detection is covered by neighbor regressions.</param>
+    /// <param name="sameTick">Whether the owner awaits the copy briefly, as by default, or polls once.</param>
     [Theory]
-    [InlineData("canvas-parameters")]
-    [InlineData("manager-changed")]
-    [InlineData("manager-retirement")]
-    public Task RecreationDrainsBeforeDetachingTest(string reason) => StaThread.RunAsync(() => {
+    [InlineData("canvas-parameters", true)]
+    [InlineData("canvas-parameters", false)]
+    [InlineData("manager-changed", true)]
+    [InlineData("manager-retirement", true)]
+    [InlineData("manager-retirement", false)]
+    public Task RecreationDrainsBeforeDetachingTest(string reason, bool sameTick) => StaThread.RunAsync(() => {
         using var driver = new TransportDriver();
+        driver.Owner.SameTickPublication = sameTick;
         driver.Native.Complete = true;
         driver.Accept(1, 11);
         _ = driver.Service(false);
@@ -435,6 +445,148 @@ public sealed class D3D12StableOutputTests {
         Assert.True(idle);
         Assert.False(driver.Image.IsWriteLocked);
         Assert.Equal(11, driver.Displayed);
+    });
+
+    /// <summary>
+    /// A copy that completes shortly after Flush is dirtied and unlocked in the same service call, so consecutive
+    /// serials publish in order, each acknowledged exactly, on one stable output.
+    /// </summary>
+    [Fact]
+    public Task SameTickPublicationPublishesEachSerialInItsCopyCallTest() => StaThread.RunAsync(() => {
+        using var driver = new TransportDriver();
+        Assert.True(driver.Owner.SameTickPublication);
+        for (ulong serial = 1; serial <= 3; serial++) {
+            var content = (int) serial * 11;
+            driver.Accept(serial, content);
+            driver.Native.Complete = false;
+            driver.Native.CompleteAfterPolls = 3;
+            var idle = driver.Service(false);
+            Assert.True(idle);
+            Assert.Equal(content, driver.Displayed);
+            Assert.Equal(serial, driver.Owner.PublishedFrames);
+            Assert.False(driver.Image.IsWriteLocked);
+            Assert.False(driver.Native.Bridge.HasReadySurface);
+        }
+
+        Assert.Single(driver.Bindings);
+        Assert.Equal(3, driver.Unlocks);
+        Assert.Equal(3, driver.Native.Copies);
+        Assert.False(driver.Native.CopiedWithoutLock);
+        var recorder = driver.Viewport.FlightRecorder;
+        recorder.Stop();
+        var events = recorder.Snapshot().Events;
+        var publishedSerials = events.Where(e => e.Kind == "published").Select(e => e.SubmissionSerial).ToArray();
+        Assert.Equal([1UL, 2UL, 3UL], publishedSerials);
+        foreach (var serial in publishedSerials) {
+            var kinds = events.Where(e => e.SubmissionSerial == serial).Select(e => e.Kind).ToList();
+            var order = new[] { "lock.acquired", "copy.begin", "copy.wait.begin", "copy.ready", "dirty.done", "unlock.done", "published" }
+                .Select(kind => kinds.IndexOf(kind))
+                .ToArray();
+            Assert.DoesNotContain(-1, order);
+            Assert.Equal(order.Order(), order);
+        }
+    });
+
+    /// <summary>The disable switch restores one nonwaiting poll per opportunity; publication follows a later call.</summary>
+    [Fact]
+    public Task SwitchOffKeepsOnePollPerOpportunityTest() => StaThread.RunAsync(() => {
+        using var driver = new TransportDriver();
+        driver.Owner.SameTickPublication = false;
+        driver.Accept(1, 11);
+        driver.Native.CompleteAfterPolls = 2;
+        var callsBefore = driver.Native.Calls.Count;
+        var idle = driver.Service(false);
+        Assert.False(idle);
+        Assert.Equal("copy,end,flush,poll", string.Join(',', driver.Native.Calls.Skip(callsBefore)));
+        Assert.True(driver.Image.IsWriteLocked);
+        Assert.Equal(0, driver.Displayed);
+
+        idle = driver.Service(false);
+        Assert.True(idle);
+        Assert.Equal(11, driver.Displayed);
+        Assert.Equal(1UL, driver.Owner.PublishedFrames);
+        Assert.Equal(1, driver.Native.Copies);
+        var recorder = driver.Viewport.FlightRecorder;
+        recorder.Stop();
+        var kinds = recorder.Snapshot().Events.Select(e => e.Kind).ToArray();
+        Assert.DoesNotContain("copy.wait.begin", kinds);
+    });
+
+    /// <summary>The AppContext switch disables the same-tick wait for owners created while it is set.</summary>
+    [Fact]
+    public Task AppContextSwitchDisablesSameTickPublicationTest() => StaThread.RunAsync(() => {
+        using var canvas = new DPFCanvas();
+        using var viewport = new Viewport3DX();
+        D3D12WpfPresentation disabledOwner;
+        AppContext.SetSwitch(D3D12WpfPresentation.DisableSameTickPublicationSwitch, true);
+        try {
+            disabledOwner = new D3D12WpfPresentation(viewport, canvas, transportService: static _ => true);
+        } finally {
+            AppContext.SetSwitch(D3D12WpfPresentation.DisableSameTickPublicationSwitch, false);
+        }
+        var enabledOwner = new D3D12WpfPresentation(viewport, canvas, transportService: static _ => true);
+        Assert.False(disabledOwner.SameTickPublication);
+        Assert.True(enabledOwner.SameTickPublication);
+        disabledOwner.Dispose();
+        enabledOwner.Dispose();
+    });
+
+    /// <summary>An expired wait keeps lease, source and serial; a later timer opportunity publishes without a new copy.</summary>
+    [Fact]
+    public Task ExpiredCopyWaitRetainsLeaseUntilLaterPollTest() => StaThread.RunAsync(() => {
+        using var driver = new TransportDriver();
+        driver.Accept(1, 11);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var idle = driver.Service(false);
+        var waited = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        Assert.False(idle);
+        Assert.True(waited >= D3D12WpfPresentation.CopyWaitBudget);
+        Assert.True(driver.Image.IsWriteLocked);
+        Assert.Equal(1UL, Read<ulong>(driver.Owner, "transportSerial"));
+        Assert.Equal(0, driver.Unlocks);
+
+        driver.Native.Complete = true;
+        idle = driver.Service(false);
+        Assert.True(idle);
+        Assert.Equal(11, driver.Displayed);
+        Assert.Equal(1, driver.Native.Copies);
+        var recorder = driver.Viewport.FlightRecorder;
+        recorder.Stop();
+        var kinds = recorder.Snapshot().Events.Select(e => e.Kind).ToList();
+        Assert.True(kinds.IndexOf("copy.wait.expired") < kinds.IndexOf("copy.ready"));
+    });
+
+    /// <summary>
+    /// Under a slow WPF lock no new copy or scene is accepted: the accepted serial waits, repeated invalidations
+    /// coalesce into one demand, and nothing queues behind the frame in transport.
+    /// </summary>
+    [Fact]
+    public Task LockBackpressureCoalescesDemandWithoutQueueTest() => StaThread.RunAsync(() => {
+        using var driver = new TransportDriver();
+        driver.Native.Complete = true;
+        driver.Accept(1, 11);
+        driver.LockAvailable = false;
+        var demand = driver.Viewport.RenderDemand;
+        // One frame per request makes a queued frame per invalidation visible as a second reservation.
+        demand.MinimumUpdateCount = 1;
+        for (var retry = 0; retry < 4; retry++) {
+            demand.Request(D3D12RenderInvalidation.Render);
+            var idle = driver.Service(false);
+            Assert.False(idle);
+        }
+
+        Assert.Equal(0, driver.Native.Copies);
+        Assert.Equal(1UL, Read<ulong>(driver.Owner, "transportSerial"));
+        Assert.Equal(1UL, driver.Owner.SubmittedFrames);
+        driver.LockAvailable = true;
+        var published = driver.Service(false);
+        Assert.True(published);
+        Assert.Equal(11, driver.Displayed);
+        var first = demand.TryBeginFrame(out _);
+        demand.CompleteFrame(true);
+        var second = demand.TryBeginFrame(out _);
+        Assert.True(first);
+        Assert.False(second);
     });
 
     /// <summary>Runs the actual owner service and timer with only COM/image calls controlled by the fixture.</summary>
@@ -558,6 +710,8 @@ public sealed class D3D12StableOutputTests {
             (D3D12ImageInteropBridge) RuntimeHelpers.GetUninitializedObject(typeof(D3D12ImageInteropBridge));
         /// <summary>Controls query completion independently of submission.</summary>
         internal bool Complete;
+        /// <summary>Completes the query at this many further polls, like a GPU copy that finishes shortly after Flush.</summary>
+        internal int CompleteAfterPolls;
         /// <summary>Counts actual calls through CopyResource.</summary>
         internal int Copies;
         /// <summary>Retains the image lease observed at native submission.</summary>
@@ -655,6 +809,7 @@ public sealed class D3D12StableOutputTests {
         [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
         private static int GetData(void* self, void* query, int* data, uint size, uint flags) {
             current.Calls.Add("poll");
+            if (current.CompleteAfterPolls > 0 && --current.CompleteAfterPolls == 0) current.Complete = true;
             current.OnPoll?.Invoke();
             if (current.QueryFailure < 0) return current.QueryFailure;
             if (current.Complete) current.OutputContent = current.pendingContent;

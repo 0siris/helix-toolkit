@@ -12,7 +12,8 @@ using HelixToolkit.SharpDX.Core.Utilities;
 using Silk.NET.Direct3D12;
 
 [assembly: System.Reflection.AssemblyMetadata("WpfTransportPhases",
-    "stable-output-write-lock-before-copy; publish.begin -> write lock -> copy.begin -> copy.ready -> dirty -> unlock -> published")]
+    "stable-output-write-lock-before-copy; publish.begin -> write lock -> copy.begin -> copy.ready -> dirty -> unlock -> published; " +
+    "same-tick copy wait up to 2 ms (copy.wait.begin) unless AppContext switch SilkToolkit.Wpf.DisableSameTickPublication")]
 
 namespace HelixToolkit.Wpf.SharpDX.Controls;
 
@@ -23,6 +24,18 @@ internal sealed unsafe class D3D12WpfPresentation : IDisposable {
     private readonly Guid flightOwner = Guid.NewGuid();
     /// <summary>Bounds explicit drains and actual GPU/copy progress.</summary>
     private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>The AppContext switch that restores one nonwaiting copy poll per dispatcher opportunity.</summary>
+    /// <remarks>Set it in the application's runtimeconfig, for example when a remote session shows problems.</remarks>
+    internal const string DisableSameTickPublicationSwitch = "SilkToolkit.Wpf.DisableSameTickPublication";
+
+    /// <summary>Bounds the dispatcher wait for a just submitted D3D11 copy.</summary>
+    internal static readonly TimeSpan CopyWaitBudget = TimeSpan.FromMilliseconds(2);
+
+    /// <summary>Gets or sets whether a just submitted copy is awaited briefly so that it publishes in the same callback.</summary>
+    /// <remarks>Each owner reads the switch once; tests set it directly. Disabled, every opportunity polls once.</remarks>
+    internal bool SameTickPublication { get; set; } =
+        !AppContext.TryGetSwitch(DisableSameTickPublicationSwitch, out var disabled) || !disabled;
 
     /// <summary>The borrowed actual viewport and scene-demand consumer.</summary>
     private readonly Viewport3DX viewport;
@@ -690,7 +703,7 @@ internal sealed unsafe class D3D12WpfPresentation : IDisposable {
             CopiedFrames++;
             ObservePublication("copy.submitted");
             stageStarted = Now();
-            if (!CompleteCopy()) return false;
+            if (!(SameTickPublication ? AwaitCopy() : CompleteCopy())) return false;
         }
 
         viewport.RaiseCompletedWpfFrames(this);
@@ -747,6 +760,29 @@ internal sealed unsafe class D3D12WpfPresentation : IDisposable {
 
         ObservePublication("copy.ready");
         return true;
+    }
+
+    /// <summary>
+    /// Polls a just submitted copy for at most <see cref="CopyWaitBudget"/> so that dirtying, unlock and the next scene
+    /// follow in the same dispatcher callback; WPF then commits the image in this composition tick.
+    /// </summary>
+    /// <returns>Whether the copy completed; otherwise the retained write lease continues through later polls.</returns>
+    /// <remarks>The D3D11 copy usually completes within 0.2 ms; an expired budget falls back to the next opportunity.</remarks>
+    private bool AwaitCopy() {
+        if (CompleteCopy()) return true;
+
+        ObservePublication("copy.wait.begin");
+        var spinner = new SpinWait();
+        while (Now() - stageStarted < CopyWaitBudget) {
+            // Never sleep: a one-millisecond sleep request can last a whole timer period.
+            spinner.SpinOnce(sleep1Threshold: -1);
+            if (!bridge!.IsCopyComplete) continue;
+            ObservePublication("copy.ready");
+            return true;
+        }
+
+        ObservePublication("copy.wait.expired");
+        return false;
     }
 
     /// <summary>Rejects a stalled native stage without applying that timeout to WPF lock contention.</summary>

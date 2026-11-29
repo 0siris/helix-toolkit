@@ -11,6 +11,9 @@ okf_version: "0.2"
   per generation, dispatcher write lease across nonwaiting copy polls, exact query completion and retryable
   teardown and post-decrement Unlock retry; shipped .NET 11 lock accounting is separate from native MIL/RDP visibility and performance.
 
+* [Same-tick copy completion](projects/silktoolkit.md#same-tick-copy-completion) - A copy awaited for at most
+  2 ms publishes in the callback that submitted it, one image per WPF tick instead of two; AppContext switch to disable.
+
 * [Composition-independent accepted transport](projects/silktoolkit.md#composition-independent-accepted-transport-service) -
   Existing Background timer for active pending transport, guarded nonwaiting service and idle shutdown;
   real subscription tests use a controlled native boundary and do not establish MIL/RDP pixels.

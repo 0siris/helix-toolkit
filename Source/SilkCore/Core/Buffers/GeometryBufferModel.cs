@@ -32,6 +32,10 @@ public abstract class GeometryBufferModel : DisposeObject, IGUID, IGeometryBuffe
     ///     change flags
     /// </summary>
     protected volatile uint VertexChanged;
+
+    /// Backing counter of <see cref="ContentVersion" />.
+    private long contentVersion;
+
     public event EventHandler? VertexBufferUpdated;
     public event EventHandler? IndexBufferUpdated;
 
@@ -83,7 +87,8 @@ public abstract class GeometryBufferModel : DisposeObject, IGUID, IGeometryBuffe
             geometry?.PropertyChanged -= Geometry_PropertyChanged;
             geometry = value;
             geometry?.PropertyChanged += Geometry_PropertyChanged;
-            
+            Interlocked.Increment(ref contentVersion);
+
             for (var i = 0; i < VertexBuffer.Length; ++i) {
                 // Thread-safe flag setting: Mark vertex buffer i as changed by setting bit i
                 // Uses Interlocked.Or to atomically set the bit without race conditions
@@ -105,8 +110,17 @@ public abstract class GeometryBufferModel : DisposeObject, IGUID, IGeometryBuffe
     /// </value>
     public Guid Guid { get; } = Guid.NewGuid();
 
+    /// <summary>
+    ///     Counts the replacements of <see cref="Geometry" /> and its change notifications other than bounds; the
+    ///     renderers upload new buffer content only after such a notification. An unchanged value means unchanged
+    ///     geometry content, as long as callers notify their edits as the renderers require.
+    /// </summary>
+    public long ContentVersion => Interlocked.Read(ref contentVersion);
 
     private void Geometry_PropertyChanged(object? sender, PropertyChangedEventArgs e) {
+        if (e.PropertyName is not (nameof(Geometry3D.Bound) or nameof(Geometry3D.BoundingSphere) or nameof(Geometry3D.Octree)))
+            Interlocked.Increment(ref contentVersion);
+
         var vertChanged = false;
         for (var i = 0; i < VertexBuffer.Length; ++i)
             if (IsVertexBufferChanged(e.PropertyName, i)) {

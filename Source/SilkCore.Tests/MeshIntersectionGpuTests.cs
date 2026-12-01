@@ -218,7 +218,10 @@ public sealed class MeshIntersectionGpuTests(ITestOutputHelper output) {
         Assert.Same(prior, core.Inputs);
     }
 
-    /// <summary>Validates every position and index, collection lengths and the borrowed owner's lifetime.</summary>
+    /// <summary>
+    ///     Validates every position and index, collection lengths and the borrowed owner's lifetime after each
+    ///     notified edit, as the renderers require before they upload it.
+    /// </summary>
     /// <param name="element">The original vertex and index to mutate without changing collection sizes.</param>
     [Theory]
     [InlineData(0)]
@@ -231,22 +234,57 @@ public sealed class MeshIntersectionGpuTests(ITestOutputHelper output) {
         var snapshot = new IntersectionMeshSnapshot(positions, [0, 1, 2], buffer);
         Assert.True(snapshot.CanShare());
         geometry.Positions[element] += Vector3.UnitZ;
+        geometry.UpdateVertices();
         Assert.False(snapshot.CanShare());
         geometry.Positions[element] = positions[element];
+        geometry.UpdateVertices();
         Assert.True(snapshot.CanShare());
         geometry.Indices[element] = (element + 1) % 3;
+        geometry.UpdateTriangles();
         Assert.False(snapshot.CanShare());
         geometry.Indices[element] = element;
+        geometry.UpdateTriangles();
         Assert.True(snapshot.CanShare());
         geometry.Positions.Add(Vector3.One);
+        geometry.UpdateVertices();
         Assert.False(snapshot.CanShare());
         geometry.Positions.RemoveAt(3);
         geometry.Indices.Add(0);
+        geometry.UpdateVertices();
+        geometry.UpdateTriangles();
         Assert.False(snapshot.CanShare());
         geometry.Indices.RemoveAt(3);
+        geometry.UpdateTriangles();
         Assert.True(snapshot.CanShare());
         buffer.Dispose();
         Assert.False(snapshot.CanShare());
+    }
+
+    /// <summary>
+    ///     Repeats the complete comparison only after a change notification of the owner: the render host asks before
+    ///     every frame, and the owner uploads nothing without a notification.
+    /// </summary>
+    [Fact]
+    public void SharedSnapshotComparesAgainOnlyAfterANotifiedChange() {
+        var positions = new[] { new Vector3(0), new Vector3(1, 0, 0), new Vector3(0, 1, 0) };
+        var geometry = new MeshGeometry3D { Positions = new Vector3Collection(positions), Indices = new IntCollection([0, 1, 2]) };
+        using var buffer = new DefaultMeshGeometryBufferModel { Geometry = geometry };
+        var snapshot = new IntersectionMeshSnapshot(positions, [0, 1, 2], buffer);
+        var initialVersion = buffer.ContentVersion;
+        var shared = snapshot.CanShare();
+
+        geometry.Positions[0] += Vector3.UnitZ;
+        var sharedBeforeNotification = snapshot.CanShare();
+        geometry.UpdateBounds();
+        var sharedAfterBounds = snapshot.CanShare();
+        geometry.UpdateVertices();
+        var sharedAfterNotification = snapshot.CanShare();
+
+        Assert.True(shared);
+        Assert.True(sharedBeforeNotification);
+        Assert.True(sharedAfterBounds);
+        Assert.False(sharedAfterNotification);
+        Assert.True(buffer.ContentVersion > initialVersion);
     }
 
     /// <summary>Rejects truncated or extra batches, candidate-count changes and equal-geometry owner replacements.</summary>
@@ -436,6 +474,7 @@ public sealed class MeshIntersectionGpuTests(ITestOutputHelper output) {
             if (frame == 3 && shared) {
                 // Same counts are insufficient: this unrelated render edit must invalidate the borrowed shared path.
                 firstBuffer.Geometry.Positions[0] = new Vector3(-10, -10, -10);
+                firstBuffer.Geometry.UpdateVertices();
             }
 
             if (frame == 4) {

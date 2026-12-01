@@ -1,5 +1,11 @@
 # Knowledge Bundle Update Log
 
+## 2026-12-01 — Shared collision owners compared once per change
+
+* `GeometryBufferModel.ContentVersion` counts geometry replacements and non-bounds change notifications;
+  `IntersectionMeshSnapshot.CanShare` repeats its complete comparison only after a new version, not before every frame.
+* See [Shared collision owners compared once per change](/projects/silkcore.md#shared-collision-owners-compared-once-per-change).
+
 ## 2026-11-29 — Same-tick copy completion
 
 * Await a just submitted D3D11 copy for at most 2 ms so that dirty, unlock and the next scene follow in the same

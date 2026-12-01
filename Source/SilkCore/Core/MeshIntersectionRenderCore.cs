@@ -113,12 +113,34 @@ public sealed class IntersectionMeshSnapshot {
     /// Gets the original triangle count.
     public int TriangleCount => Indices.Length / 3;
 
+    /// The render owner and its content version of the last complete comparison.
+    private (DefaultMeshGeometryBufferModel? Owner, long Version, bool CanShare) lastComparison = (null, -1, false);
+
     /// <summary>
     ///     Checks both topology and position identity, including same-size geometry edits.
     /// </summary>
+    /// <remarks>
+    ///     The render host asks before every frame. The complete comparison runs again only after the owner or its
+    ///     <see cref="GeometryBufferModel.ContentVersion" /> changed; for a pair of jaw scans it costs about 4 ms in
+    ///     Release and 30 ms in Debug.
+    /// </remarks>
     /// <returns>Whether the borrowed live rendering owner still represents this exact immutable snapshot.</returns>
     internal bool CanShare() {
-        if (RenderBuffer is not { IsDisposed: false, Geometry: MeshGeometry3D geometry } ||
+        if (RenderBuffer is not { IsDisposed: false } owner) return false;
+
+        var version = owner.ContentVersion;
+        if (ReferenceEquals(owner, lastComparison.Owner) && version == lastComparison.Version) return lastComparison.CanShare;
+
+        var canShare = Matches(owner);
+        lastComparison = (owner, version, canShare);
+        return canShare;
+    }
+
+    /// <summary>Compares the complete indices and positions of the owner's geometry with this snapshot.</summary>
+    /// <param name="owner">The live rendering owner.</param>
+    /// <returns>Whether the owner's geometry equals this snapshot.</returns>
+    private bool Matches(DefaultMeshGeometryBufferModel owner) {
+        if (owner.Geometry is not MeshGeometry3D geometry ||
             geometry.Positions is not { } positions || geometry.Indices is not { } indices ||
             positions.Count != Positions.Length || indices.Count != Indices.Length)
             return false;

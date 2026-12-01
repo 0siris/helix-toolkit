@@ -313,3 +313,17 @@ without an extended stream then writes only the named vertices, colors and index
 upload-heap streams, one write per run of consecutive indices. A changed vertex or index count, an index outside the
 mesh, an extended stream or any other change keeps the complete update. Measured in MeshDesktop on a scan with
 379 062 triangles, the record time per frame of a brush stroke fell from 9 to 15 ms to 2 to 9 ms in Release.
+
+## Shared collision owners compared once per change
+
+`IntersectionMeshSnapshot.CanShare` compared every index and position of the borrowed render geometry with the
+snapshot. `SilkD3D12IntersectionResources.CanReuse` calls it for both meshes before every recorded frame, so a pair
+of jaw scans with 379 062 and about 190 000 triangles cost about 4 ms per frame in Release and 30 ms in Debug while
+the collision display was on. `GeometryBufferModel.ContentVersion` now counts geometry replacements and every
+geometry change notification except `Bound`, `BoundingSphere` and `Octree`, the same notifications that make the
+renderers upload. The snapshot repeats the complete comparison only after the owner or this version changed.
+An in-place edit without notification therefore no longer ends sharing until the next notification; such an edit
+also does not reach the GPU. `SharedSnapshotRejectsCompleteGeometryMutations` notifies each edit, and
+`SharedSnapshotComparesAgainOnlyAfterANotifiedChange` covers the cached result. Measured in MeshDesktop in Model
+adjustment, the record time per frame of a brush stroke fell from 5.4 to 1.1 ms in Release and from 32 to 0.4 ms in
+Debug.

@@ -20,8 +20,8 @@ readback and consumer validation remain separate from a package restore or succe
 | Requirement | Value |
 |-------------|-------|
 | Shell | PowerShell 7+ |
-| SDK | .NET SDK `10.0.0` with `rollForward: latestMajor` |
-| Language version | `10.0` from `Source/Directory.Build.props` |
+| SDK | .NET SDK `11.0.100` or a newer .NET 11 SDK feature band or patch |
+| Language version | `latest` from `Source/Directory.Build.props` |
 | Solution format | `.slnx` |
 | Main solution | `Source/SilkToolkit.slnx` |
 
@@ -41,7 +41,13 @@ dotnet build Source\SilkToolkit.slnx
 
 ## Notes
 
-The root `global.json` pins SDK `10.0.0` and allows latest-major roll-forward. `Source/Directory.Build.props` sets `LangVersion` to `10.0`, disables assembly signing, and suppresses several repository-wide warnings. Rider paths are relative to the solution root; ReSharper paths are absolute and require `solutionName: "SilkToolkit"` because multiple solutions may be open.
+The solution, Windows tests, and examples target `net11.0-windows`. The shared `LoggerLib` and its tests target
+`net11.0` so portable consumers can build them. The shader build project targets `netstandard2.0` for MSBuild.
+Building the Windows projects still requires the Windows DirectX Shader Compiler.
+
+`Source/Directory.Build.props` sets `LangVersion` to `latest`, disables assembly signing, and suppresses several
+repository-wide warnings. Rider paths are relative to the solution root. ReSharper paths are absolute and require
+`solutionName: "SilkToolkit"` because multiple solutions may be open.
 
 # Related Concepts
 

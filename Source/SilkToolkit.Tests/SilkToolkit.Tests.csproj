@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
@@ -27,7 +27,7 @@
           Condition="'$(CollectCoverage)' == 'true'">
     <ItemGroup>
       <_WindowsDesktopFramework Include="@(KnownFrameworkReference)"
-                                Condition="'%(Identity)' == 'Microsoft.WindowsDesktop.App' and '%(TargetFramework)' == 'net10.0'"/>
+                                Condition="'%(Identity)' == 'Microsoft.WindowsDesktop.App' and '%(TargetFramework)' == 'net11.0'"/>
       <_CoverletWpfReference Include="@(_WindowsDesktopFramework->'$(NetCoreRoot)shared\Microsoft.WindowsDesktop.App\%(LatestRuntimeFrameworkVersion)\PresentationFramework.dll')"/>
     </ItemGroup>
     <Copy SourceFiles="@(_CoverletWpfReference)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true"/>

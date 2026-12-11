@@ -1,5 +1,10 @@
 # Knowledge Bundle Update Log
 
+## 2026-12-11 .NET 11 build toolchain
+
+* Use the .NET 11 SDK in local builds and CI. The Windows projects and the portable logger target .NET 11.
+* See [Build environment](/build.md#requirements).
+
 ## 2026-12-01 — Shared collision owners compared once per change
 
 * `GeometryBufferModel.ContentVersion` counts geometry replacements and non-bounds change notifications;

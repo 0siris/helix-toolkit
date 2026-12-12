@@ -207,6 +207,7 @@ FakesAssemblies/
 /Source/MigrationBackup/**
 **/*.cso
 **/*.dxil
+/Source/SilkCore/Resources/DX12/shader-manifest.txt
 
 !/Source/Examples/WPF/ExampleBrowser/Resources/simple3dModel.obj
 !/Source/Examples/WPF/ExampleBrowser/Resources/simple3dModel.objz

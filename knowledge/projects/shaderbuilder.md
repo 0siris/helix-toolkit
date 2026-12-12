@@ -25,6 +25,8 @@ skip them. The standalone headless regression is `Source/SilkToolkit.ShaderBuild
 uses the actual current DXC through this target in an isolated fixture.
 
 The copy target collects generated `.dxil` files into `SilkCore/Resources/DX12` and writes the shader manifest.
+Git ignores the generated `shader-manifest.txt` because its path separators depend on the build platform.
+Edit the `DxcShader` items in the project file to change the manifest.
 SilkCore embeds those resources during its normal build; the runtime reader resolves the declared stage/name/
 entry-point identity. These compiler/resource checks do not certify every shader body or native GPU behavior.
 

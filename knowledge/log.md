@@ -1,5 +1,9 @@
 # Knowledge Bundle Update Log
 
+## 2026-12-12 Generated shader manifest
+
+* Git ignores the [ShaderBuilder](/projects/shaderbuilder.md) manifest on Linux and Windows.
+
 ## 2026-12-11 .NET 11 build toolchain
 
 * Use the .NET 11 SDK in local builds and CI. The Windows projects and the portable logger target .NET 11.
